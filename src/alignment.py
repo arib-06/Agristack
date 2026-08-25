@@ -1,41 +1,32 @@
 import pandas as pd
-
 from pathlib import Path
-
 import sys
 
 # Repository root
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Data directories
-
 WEATHER_DIR = BASE_DIR / "data" / "raw" / "weather"
-
 NDVI_DIR = BASE_DIR / "data" / "raw" / "ndvi"
 
 # Add repository root to Python path
-
 sys.path.insert(0, str(BASE_DIR))
 
 from config.analysis import START_DATE, END_DATE
 
 
 # Load daily weather
-
 weather = pd.read_csv(
     WEATHER_DIR / "weather_daily.csv"
 )
 
 # Load NDVI observations
-
 ndvi = pd.read_csv(
     NDVI_DIR / "ndvi.csv"
 )
 
 
 # Convert dates to datetime
-
 weather["date"] = pd.to_datetime(
     weather["date"]
 )
@@ -46,14 +37,12 @@ ndvi["date"] = pd.to_datetime(
 
 
 # Sort weather chronologically
-
 weather = weather.sort_values(
     "date"
 ).reset_index(drop=True)
 
 
 # Calculate previous 7 complete days of rainfall
-
 weather["rainfall_7d"] = (
     weather["precipitation"]
     .shift(1)
@@ -62,8 +51,40 @@ weather["rainfall_7d"] = (
 )
 
 
-# Calculate mean temperature during previous 7 complete days
+# Calculate number of rainy days during previous 7 complete days
+weather["rainy_days_7d"] = (
+    weather["precipitation"]
+    .gt(0)
+    .shift(1)
+    .rolling(window=7)
+    .sum()
+)
 
+
+# Calculate maximum single-day rainfall
+# during previous 7 complete days
+weather["max_rainfall_7d"] = (
+    weather["precipitation"]
+    .shift(1)
+    .rolling(window=7)
+    .max()
+)
+
+
+print(
+    weather[
+        [
+            "date",
+            "precipitation",
+            "rainfall_7d",
+            "rainy_days_7d",
+            "max_rainfall_7d"
+        ]
+    ].tail(15)
+)
+
+
+# Calculate mean temperature during previous 7 complete days
 weather["temperature_7d_mean"] = (
     weather["temperature"]
     .shift(1)
@@ -73,7 +94,6 @@ weather["temperature_7d_mean"] = (
 
 
 # Calculate mean humidity during previous 7 complete days
-
 weather["humidity_7d_mean"] = (
     weather["humidity"]
     .shift(1)
@@ -83,7 +103,6 @@ weather["humidity_7d_mean"] = (
 
 
 # Calculate mean wind speed during previous 7 complete days
-
 weather["wind_speed_7d_mean"] = (
     weather["wind_speed"]
     .shift(1)
@@ -93,14 +112,11 @@ weather["wind_speed_7d_mean"] = (
 
 
 # Convert analysis dates to datetime
-
 start_date = pd.to_datetime(START_DATE)
-
 end_date = pd.to_datetime(END_DATE)
 
 
 # Remove historical buffer
-
 weather = weather[
     (weather["date"] >= start_date)
     &
@@ -109,7 +125,6 @@ weather = weather[
 
 
 # Sort both datasets chronologically
-
 weather = weather.sort_values(
     "date"
 ).reset_index(drop=True)
@@ -121,7 +136,6 @@ ndvi = ndvi.sort_values(
 
 # Align each NDVI observation with the latest
 # available weather feature on or before that date
-
 aligned_data = pd.merge_asof(
     ndvi,
     weather,
@@ -132,42 +146,68 @@ aligned_data = pd.merge_asof(
 
 
 # Sort final dataset chronologically
-
 aligned_data = aligned_data.sort_values(
     "date"
 ).reset_index(drop=True)
 
 
-# Display final dataset
+# NDVI TEMPORAL FEATURES
 
+# Previous available NDVI observation
+aligned_data["ndvi_lag_1"] = (
+    aligned_data["ndvi"].shift(1)
+)
+
+
+# Change in NDVI from previous observation
+aligned_data["ndvi_change"] = (
+    aligned_data["ndvi"]
+    - aligned_data["ndvi_lag_1"]
+)
+
+
+# Display NDVI temporal features
+print("\nNDVI temporal features:")
+
+print(
+    aligned_data[
+        [
+            "date",
+            "ndvi",
+            "ndvi_lag_1",
+            "ndvi_change"
+        ]
+    ]
+)
+
+
+# FINAL DATASET
+
+# Display final dataset
 print("\nFinal aligned agricultural dataset:")
 
 print(aligned_data)
 
 
 # Display shape
-
 print(
     f"\nShape: {aligned_data.shape}"
 )
 
 
 # Display data types
-
 print("\nData types:")
 
 print(aligned_data.dtypes)
 
 
 # Display missing values
-
 print("\nMissing values:")
 
 print(aligned_data.isnull().sum())
 
 
 # Display final date range
-
 if not aligned_data.empty:
 
     print("\nFinal date range:")
@@ -178,7 +218,6 @@ if not aligned_data.empty:
 
 
 # Save processed dataset
-
 output_file = (
     BASE_DIR
     / "data"
