@@ -42,7 +42,9 @@ weather = weather.sort_values(
 ).reset_index(drop=True)
 
 
-# Calculate previous 7 complete days of rainfall
+# Rainfall features
+
+# Calculate total rainfall during previous 7 complete days
 weather["rainfall_7d"] = (
     weather["precipitation"]
     .shift(1)
@@ -71,6 +73,8 @@ weather["max_rainfall_7d"] = (
 )
 
 
+print("\nRainfall features:")
+
 print(
     weather[
         [
@@ -84,6 +88,8 @@ print(
 )
 
 
+# Temperature features
+
 # Calculate mean temperature during previous 7 complete days
 weather["temperature_7d_mean"] = (
     weather["temperature"]
@@ -93,12 +99,53 @@ weather["temperature_7d_mean"] = (
 )
 
 
+# Calculate temperature variability during previous 7 complete days
+weather["temperature_7d_std"] = (
+    weather["temperature"]
+    .shift(1)
+    .rolling(window=7)
+    .std()
+)
+
+
+# Calculate maximum temperature during previous 7 complete days
+weather["temperature_7d_max"] = (
+    weather["temperature"]
+    .shift(1)
+    .rolling(window=7)
+    .max()
+)
+
+
+print("\nTemperature features:")
+
+print(
+    weather[
+        [
+            "date",
+            "temperature",
+            "temperature_7d_mean",
+            "temperature_7d_std",
+            "temperature_7d_max"
+        ]
+    ].tail(15)
+)
+
+
+# Other weather historical features
+
 # Calculate mean humidity during previous 7 complete days
 weather["humidity_7d_mean"] = (
     weather["humidity"]
     .shift(1)
     .rolling(window=7)
     .mean()
+)
+weather["humidity_7d_std"] = (
+    weather["humidity"]
+    .shift(1)
+    .rolling(window=7)
+    .std()
 )
 
 
@@ -109,7 +156,15 @@ weather["wind_speed_7d_mean"] = (
     .rolling(window=7)
     .mean()
 )
+weather["wind_speed_7d_std"] = (
+    weather["wind_speed"]
+    .shift(1)
+    .rolling(window=7)
+    .std()
+)
 
+
+# Analysis date range
 
 # Convert analysis dates to datetime
 start_date = pd.to_datetime(START_DATE)
@@ -134,6 +189,8 @@ ndvi = ndvi.sort_values(
 ).reset_index(drop=True)
 
 
+# Temporal alignment
+
 # Align each NDVI observation with the latest
 # available weather feature on or before that date
 aligned_data = pd.merge_asof(
@@ -151,7 +208,7 @@ aligned_data = aligned_data.sort_values(
 ).reset_index(drop=True)
 
 
-# NDVI TEMPORAL FEATURES
+# NDVI temporal features
 
 # Previous available NDVI observation
 aligned_data["ndvi_lag_1"] = (
@@ -181,9 +238,9 @@ print(
 )
 
 
-# FINAL DATASET
+# Final dataset
 
-# Display final dataset
+# Display final aligned agricultural dataset
 print("\nFinal aligned agricultural dataset:")
 
 print(aligned_data)
@@ -218,6 +275,7 @@ if not aligned_data.empty:
 
 
 # Save processed dataset
+
 output_file = (
     BASE_DIR
     / "data"
