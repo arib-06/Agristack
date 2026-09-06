@@ -28,14 +28,16 @@ ENV/
 .ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# Data – never commit raw/processed data
+# Generated data — not committed.
+# Run the pipeline scripts to regenerate locally.
+# The .gitkeep files preserve directory structure in the repository.
 data/raw/*
 data/processed/*
 !data/raw/ndvi/.gitkeep
 !data/raw/soil/.gitkeep
 !data/raw/weather/.gitkeep
 
-# Models – don't commit large binaries
+# Models
 models/saved/*
 models/artifacts/*
 

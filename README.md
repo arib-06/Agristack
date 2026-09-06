@@ -15,7 +15,11 @@ Build an AI-powered agricultural platform that:
 
 Region: Punjab, India  
 Granularity: District-level  
-Target locations: Ludhiana, Amritsar
+Current active location: Ludhiana
+
+The ingestion pipeline is multi-location capable. Adding a new district
+requires one entry in `config/analysis.py`. Location management will
+move into the database in Day 6.
 
 ## Tech Stack
 
@@ -29,194 +33,141 @@ Target locations: Ludhiana, Amritsar
 
 ---
 
-## Pipeline — Days 1–5
+## Current Status
+
+Days 1–5 complete: data ingestion, feature engineering, and temporal
+alignment for Ludhiana.
+
+Multi-location processing was validated using Ludhiana and Amritsar.
+Amritsar is not part of the current active configuration; it was used
+solely to confirm that the pipeline correctly isolates each location's
+time series with no cross-location data leakage.
+
+**Next: Day 6 — Database design and data management.**
+
+---
+
+## Pipeline
 
 ### Day 1–2: Project Setup
 
-Repository structure initialized. Configuration centralized in `config/`.
+Repository structure and configuration initialized.
 
 ```
-config/analysis.py   — date range, rolling window, primary location
-config/location.py   — geocoding utility (Open-Meteo geocoding API)
+config/analysis.py  — analysis window, rolling window, active locations
+config/location.py  — geocoding utility (for future application layer)
 ```
 
-### Day 3: NDVI Pipeline (`src/ndvi.py`)
+### Day 3: NDVI (`src/ndvi.py`)
 
-Fetches Sentinel-2 surface reflectance data from Google Earth Engine
-for the configured location and date range.
+Fetches Sentinel-2 NDVI for each configured location via Google Earth
+Engine.
 
 **Collection:** `COPERNICUS/S2_SR_HARMONIZED`
 
-**NDVI formula:**
+**NDVI:** `(B8 − B4) / (B8 + B4)` computed via `normalizedDifference`.
+No scale factor is applied — this is a ratio from reflectance, not a
+stored index product.
 
-```
-NDVI = (B8 - B4) / (B8 + B4)
-```
+**Sampling:** point-based at the target coordinate, not a
+district-polygon mean.
 
-NDVI is calculated directly from the NIR (B8) and Red (B4) bands using
-`normalizedDifference`. No scale factor is applied — scale factors such
-as 0.0001 apply only to stored index products (e.g. USGS Landsat NDVI
-bands), not to ratios computed from reflectance values.
+**Quality filtering (SCL):** only pixels classified as:
+- `4` Vegetation
+- `5` Bare soil
 
-**Quality filtering (SCL):**
+are retained. Cloud, shadow, water, and snow are rejected.
 
-Only images where the target pixel is classified as:
-
-- `4` — Vegetation
-- `5` — Bare soil
-
-are retained. All other SCL classes (cloud, shadow, water, snow, etc.)
-are rejected before NDVI is computed.
+**Overlapping tile handling:** when two Sentinel-2 orbital tiles cover
+the same point on the same date, NDVI is averaged across same-day
+granules. The per-granule records will be storable in the Day 6
+database.
 
 **Output:** `data/raw/ndvi/ndvi.csv`
 
 | Column | Description |
 |---|---|
 | `location` | District name |
-| `date` | Observation date (YYYY-MM-DD) |
-| `ndvi` | Raw NDVI value (−1 to 1) |
-| `cloud_percentage` | Scene-level cloud cover (%) |
-| `SCL` | Scene Classification Layer class at target pixel |
+| `date` | Observation date |
+| `ndvi` | Raw NDVI (−1 to 1) |
+| `cloud_percentage` | Scene cloud cover (%) |
+| `SCL` | SCL class at target pixel |
 | `image_id` | Sentinel-2 granule identifier |
 
-**Validation:** NDVI range check (−1 to 1), duplicate location/date
-detection, chronological sort before save.
+### Day 4: Weather (`src/weather.py`)
 
-**Overlapping tile resolution:** Sentinel-2's orbital geometry means
-two adjacent tiles can both cover the same point on the same date.
-When this occurs, the pipeline logs the affected rows and resolves them
-by averaging NDVI across same-day granules (mean of all clean
-same-location same-date observations). The raw tile identifiers are
-recorded before resolution for traceability.
+Fetches hourly weather from Open-Meteo historical archive (Asia/Kolkata
+timezone) and aggregates to daily.
 
----
-
-### Day 4: Weather Pipeline (`src/weather.py`)
-
-Fetches hourly weather from the Open-Meteo historical archive API and
-aggregates to daily resolution.
-
-**Variables fetched (hourly → daily):**
-
-| Variable | Aggregation | Unit |
+| Variable | Daily aggregation | Unit |
 |---|---|---|
 | `temperature` | mean | °C |
 | `humidity` | mean | % |
 | `precipitation` | sum | mm |
 | `wind_speed` | mean | km/h |
 
-**Historical buffer:**
+Weather is fetched starting `WEATHER_HISTORY_DAYS` (= 7) before
+`START_DATE` to ensure rolling features are fully populated on the
+first analysis day.
 
-Weather is fetched starting `WEATHER_HISTORY_DAYS` (= 7) days before
-`START_DATE`. This ensures rolling features are fully populated on the
-first day of the analysis window.
+**Output:** `data/raw/weather/weather_daily.csv` (daily),
+`data/raw/weather/weather.csv` (hourly),
+`data/raw/weather/weather_raw_<location>.json` (raw API responses)
 
-**Output:**
+### Day 5: Feature Engineering & Alignment (`src/alignment.py`)
 
-- `data/raw/weather/weather_raw_ludhiana.json` — raw API response for Ludhiana
-- `data/raw/weather/weather_raw_amritsar.json` — raw API response for Amritsar
-- `data/raw/weather/weather.csv` — hourly data (all locations, `location` column)
-- `data/raw/weather/weather_daily.csv` — daily aggregated data (all locations, `location` column)
+Produces the final analytical dataset.
 
----
+#### Location isolation
 
-### Day 5: Feature Engineering & Temporal Alignment (`src/alignment.py`)
-
-Produces the final aligned feature dataset used for downstream
-modelling.
-
-#### Multi-location architecture
-
-All temporal operations are performed strictly within each location's
-own time series. No data from one location can influence features for
-another:
-
-- Rolling weather features are computed independently per location
-  (`groupby("location")` before each rolling window).
-- Temporal alignment (`merge_asof`) is performed separately for each
-  location — an NDVI observation from Amritsar can only be paired with
-  Amritsar weather, never Ludhiana weather.
-- NDVI lag uses `groupby("location").shift(1)` — the previous
-  observation is always from the same location.
+Every temporal operation is per-location. Rolling weather features,
+temporal alignment, and NDVI lag are all computed within each
+location's own time series. No location's data influences another's.
 
 #### Weather rolling features
 
-All features use `shift(1)` before the rolling aggregation. This
-ensures that each date's feature describes the `ROLLING_WINDOW` (= 7)
-**complete days before** that date. The current day's weather never
-enters its own rolling feature.
+All features use `shift(1)` before `rolling(ROLLING_WINDOW)` so each
+date only sees the previous 7 complete days — the current day's weather
+never enters its own feature.
 
 | Feature | Meaning |
 |---|---|
 | `rainfall_7d` | Total precipitation over previous 7 days (mm) |
 | `rainy_days_7d` | Days with precipitation > 0 in previous 7 days |
-| `max_rainfall_7d` | Highest single-day rainfall in previous 7 days (mm) |
-| `temperature_7d_mean` | Mean daily temperature over previous 7 days (°C) |
-| `temperature_7d_std` | Std dev of daily temperature over previous 7 days (°C) |
-| `temperature_7d_max` | Maximum daily temperature over previous 7 days (°C) |
-| `humidity_7d_mean` | Mean relative humidity over previous 7 days (%) |
-| `humidity_7d_std` | Std dev of relative humidity over previous 7 days (%) |
+| `max_rainfall_7d` | Peak single-day rainfall in previous 7 days (mm) |
+| `temperature_7d_mean` | Mean temperature over previous 7 days (°C) |
+| `temperature_7d_std` | Std dev of temperature over previous 7 days (°C) |
+| `temperature_7d_max` | Max temperature over previous 7 days (°C) |
+| `humidity_7d_mean` | Mean humidity over previous 7 days (%) |
+| `humidity_7d_std` | Std dev of humidity over previous 7 days (%) |
 | `wind_speed_7d_mean` | Mean wind speed over previous 7 days (km/h) |
 | `wind_speed_7d_std` | Std dev of wind speed over previous 7 days (km/h) |
 
 #### Temporal alignment
 
 Each NDVI observation is paired with the most recent weather row on or
-before that NDVI date using `merge_asof` (backward direction, tolerance
-= 7 days). Because the weather rolling features already represent the
-historical window before each weather date, and the merge is backward,
-every aligned row contains only information that was available on the
-NDVI observation date. No future weather information enters any row.
+before the NDVI date (`merge_asof`, backward, 7-day tolerance). No
+future weather enters any row.
 
 #### NDVI temporal features
 
 | Feature | Meaning |
 |---|---|
-| `ndvi` | Raw NDVI from Sentinel-2 (preserved, never overwritten) |
-| `ndvi_lag_1` | NDVI at the previous observation for the same location |
-| `ndvi_change` | NDVI − ndvi_lag_1 (change since previous observation) |
-| `day_of_year` | Day of year (1–366), used as a crop-season marker |
+| `ndvi` | Raw NDVI from Sentinel-2 (never overwritten) |
+| `ndvi_lag_1` | NDVI at the previous observation for this location |
+| `ndvi_change` | `ndvi − ndvi_lag_1` |
+| `day_of_year` | Day of year (crop-season marker) |
 
-NDVI lag is computed with `groupby("location").shift(1)`, ensuring the
-previous observation always belongs to the **same location**. No lag
-value ever crosses a location boundary. The first observation for each
-location has `ndvi_lag_1 = NaN` and `ndvi_change = NaN` — this is
-correct and expected.
+The first observation per location has `ndvi_lag_1 = NaN` and
+`ndvi_change = NaN`. This is expected and correct.
 
 #### NDVI smoothing — deferred
 
-Temporal smoothing (e.g. weighted least-squares regression over a
-moving window, as applied by USGS for Landsat NDVI time series) requires
-a statistically meaningful number of observations **per location** to
-produce reliable estimates. The current dataset contains 3 observations
-for Ludhiana and 2 for Amritsar. Applying a smoother to 2–3 points per
-location would either overfit completely or produce meaningless output.
+The current dataset has too few observations per location for a
+statistically meaningful temporal smoother. Raw NDVI is preserved.
+Smoothing will be revisited once sufficient observations exist.
 
-Raw NDVI is preserved as-is. A `ndvi_smoothed` column will be added in
-a future pipeline stage once sufficient per-location observations have
-been collected. The implementation will use a causal (past-only) window
-to prevent future information from entering a feature intended for
-prediction.
-
-#### Multi-location validation
-
-Day 5 temporal feature engineering and alignment were validated using
-real Sentinel-2 NDVI data and real Open-Meteo weather data for
-**Ludhiana and Amritsar**. The following was confirmed numerically:
-
-- NDVI lag is correct for every non-first observation in both locations.
-- No lag value crosses a location boundary.
-- `ndvi_change` equals current NDVI minus same-location previous NDVI
-  for every row.
-- Every aligned row received weather from the same location as its NDVI
-  observation.
-- `rainfall_7d` for every row matches the exact sum of the 7 complete
-  days before the matched weather date (no current-day leakage) for
-  both locations.
-
-#### Output: `data/processed/aligned_data.csv`
-
-23 columns — full schema:
+**Output:** `data/processed/aligned_data.csv` — 23 columns:
 
 ```
 location, date, ndvi, cloud_percentage, SCL, image_id,
@@ -232,66 +183,66 @@ ndvi_lag_1, ndvi_change, day_of_year
 
 ## Configuration
 
-All pipeline parameters are centralized in `config/analysis.py`:
+`config/analysis.py` is the single source of truth for pipeline parameters:
 
 ```python
-START_DATE           = "2026-07-01"   # Analysis window start (inclusive)
-END_DATE             = "2026-08-01"   # Analysis window end (exclusive)
-WEATHER_HISTORY_DAYS = 7              # Pre-fetch buffer (must be >= ROLLING_WINDOW)
-ROLLING_WINDOW       = 7              # Rolling feature window size (days)
+START_DATE           = "2026-07-01"  # inclusive
+END_DATE             = "2026-08-01"  # exclusive
+WEATHER_HISTORY_DAYS = 7             # buffer before START_DATE (must be >= ROLLING_WINDOW)
+ROLLING_WINDOW       = 7             # rolling feature window in days
 
-# All target locations — add new districts here.
-# Coordinates are pinned for reproducibility (no live geocoding at runtime).
+# Fixed coordinates keep ingestion reproducible.
+# Add new districts here; Day 6 will manage locations in the database.
 LOCATIONS = [
     {"name": "Ludhiana", "latitude": 30.9010, "longitude": 75.8573},
-    {"name": "Amritsar", "latitude": 31.6340, "longitude": 74.8723},
 ]
-
-LOCATION = LOCATIONS[0]["name"]       # Primary location alias (backward compat)
 ```
+
+---
 
 ## Project Structure
 
 ```
 Agristack/
 ├── config/
-│   ├── analysis.py          # Date range, window sizes, locations list
-│   └── location.py          # Geocoding utility
+│   ├── analysis.py         # Pipeline configuration
+│   └── location.py         # Geocoding utility (future application layer)
 ├── data/
-│   ├── raw/
-│   │   ├── ndvi/ndvi.csv              # Raw NDVI observations (all locations)
+│   ├── raw/                # Generated by ndvi.py and weather.py — not committed
+│   │   ├── ndvi/
+│   │   ├── soil/
 │   │   └── weather/
-│   │       ├── weather_raw_ludhiana.json  # Raw API response — Ludhiana
-│   │       ├── weather_raw_amritsar.json  # Raw API response — Amritsar
-│   │       ├── weather.csv               # Hourly weather (all locations)
-│   │       └── weather_daily.csv         # Daily aggregated weather (all locations)
-│   └── processed/
-│       └── aligned_data.csv         # Final feature dataset (Day 5 output)
+│   └── processed/          # Generated by alignment.py — not committed
 ├── src/
-│   ├── ndvi.py              # Sentinel-2 NDVI pipeline (all configured locations)
-│   ├── weather.py           # Open-Meteo weather pipeline (all configured locations)
-│   └── alignment.py         # Feature engineering & temporal alignment
-├── models/                  # Reserved for trained models
-├── notebooks/               # Reserved for EDA notebooks
-├── api/                     # Reserved for FastAPI backend
-└── frontend/                # Reserved for Next.js frontend
+│   ├── ndvi.py             # Sentinel-2 NDVI ingestion
+│   ├── weather.py          # Open-Meteo weather ingestion
+│   └── alignment.py        # Feature engineering and temporal alignment
+├── models/                 # Day 7+ — trained models
+├── notebooks/              # Day 7+ — EDA
+├── api/                    # Day 8+ — FastAPI backend
+└── frontend/               # Day 9+ — Next.js
 ```
+
+Generated data files are excluded from the repository (see `.gitignore`).
+Running the pipeline scripts locally produces all required files.
+
+---
 
 ## Running the Pipeline
 
 Requires Python 3.10+, an authenticated Google Earth Engine account,
-and the dependencies below.
+and installed dependencies.
 
 ```bash
-# 1. Fetch NDVI from Sentinel-2 (requires GEE authentication)
+# Fetch NDVI from Sentinel-2 (requires GEE authentication)
 python src/ndvi.py
 
-# 2. Fetch weather from Open-Meteo
+# Fetch historical weather from Open-Meteo
 python src/weather.py
 
-# 3. Build features and aligned dataset
+# Build feature dataset
 python src/alignment.py
 ```
 
-Steps 1 and 2 are independent and can be run in either order.
-Step 3 requires the outputs of both steps 1 and 2.
+`ndvi.py` and `weather.py` are independent. `alignment.py` requires
+the outputs of both.
