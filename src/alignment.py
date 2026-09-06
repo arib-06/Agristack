@@ -27,7 +27,7 @@ NDVI_DIR    = BASE_DIR / "data" / "raw" / "ndvi"
 
 sys.path.insert(0, str(BASE_DIR))
 
-from config.analysis import START_DATE, END_DATE, ROLLING_WINDOW
+from config.analysis import START_DATE, END_DATE, ROLLING_WINDOW, LOCATIONS
 
 
 def validate_inputs(weather: pd.DataFrame, ndvi: pd.DataFrame) -> None:
@@ -146,6 +146,16 @@ if __name__ == "__main__":
     weather = weather.sort_values(["location", "date"]).reset_index(drop=True)
     ndvi    = ndvi.sort_values(["location", "date"]).reset_index(drop=True)
 
+    # Catch stale input data that contains a location not in the current config.
+    # Prevents silently processing outdated generated files.
+    configured = {loc["name"] for loc in LOCATIONS}
+    unexpected = set(ndvi["location"].dropna().unique()) - configured
+    if unexpected:
+        raise ValueError(
+            f"NDVI input contains location(s) not in the current configuration: "
+            f"{unexpected}. Regenerate data or update LOCATIONS in config/analysis.py."
+        )
+
     validate_inputs(weather, ndvi)
 
     # Rolling features are computed over the full fetch window (including
@@ -176,6 +186,12 @@ if __name__ == "__main__":
             print(f"WARNING: no weather for '{loc_name}' — skipping.")
             continue
         aligned_parts.append(align_location(ndvi_loc, weather_loc, ROLLING_WINDOW))
+
+    if not aligned_parts:
+        raise RuntimeError(
+            "No NDVI observations could be aligned with weather data. "
+            "Check that weather_daily.csv covers the NDVI observation dates."
+        )
 
     aligned = pd.concat(aligned_parts, ignore_index=True)
     aligned = add_ndvi_temporal_features(aligned)

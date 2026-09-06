@@ -108,9 +108,6 @@ if __name__ == "__main__":
         pd.to_datetime(START_DATE) - pd.Timedelta(days=WEATHER_HISTORY_DAYS)
     ).strftime("%Y-%m-%d")
 
-    print(f"Analysis window : {START_DATE} → {END_DATE} (exclusive)")
-    print(f"Fetching from   : {fetch_start} (includes {WEATHER_HISTORY_DAYS}-day buffer)")
-
     all_daily  = []
     all_hourly = []
 
