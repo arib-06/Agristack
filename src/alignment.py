@@ -15,39 +15,25 @@ Pipeline
 
 Multi-location design
 ---------------------
-All operations that are temporal in nature (rolling features, NDVI lag,
-temporal alignment) are performed strictly within each location's own
-time series.  No data from one location ever influences features for
-another location.
+All temporal operations (rolling features, NDVI lag, alignment) are
+performed strictly within each location's own time series. No data
+from one location influences features for another.
 
-  Ludhiana weather series → Ludhiana rolling features
-  Amritsar weather series → Amritsar rolling features
-
-  merge_asof(Ludhiana NDVI, Ludhiana weather)
-  merge_asof(Amritsar NDVI, Amritsar weather)
-
+  groupby("location") for rolling weather features
+  per-location merge_asof for alignment
   groupby("location").shift(1) for NDVI lag
 
-NDVI smoothing — deliberately deferred
----------------------------------------
-The combined dataset has only ~3 observations per location (6 total).
-Any temporal smoother requires a statistically meaningful number of
-observations per location to produce reliable estimates.  Three points
-per location are insufficient — a smoother applied here would either
-overfit completely or produce meaningless output.
-
-Raw NDVI is preserved as-is.  A smoothed NDVI column (ndvi_smoothed)
-will be added in a future pipeline stage once sufficient per-location
-observations have been collected.
+NDVI smoothing — deferred
+--------------------------
+Too few observations per location exist for a statistically meaningful
+smoother. Raw NDVI is preserved as-is. Smoothing will be revisited
+when sufficient per-location observations have been collected.
 
 Temporal leakage policy
 ------------------------
-Weather rolling features use shift(1) before rolling(WINDOW) within
-each location group, ensuring that only the WINDOW complete days
-*prior* to each date contribute to that date's feature.
-
-NDVI lag uses groupby(location).shift(1), ensuring the previous
-observation always belongs to the same location.
+Rolling features use shift(1) before rolling(WINDOW), so only the
+WINDOW complete days before each date contribute to that feature.
+The alignment merge is backward, so no future weather enters any row.
 """
 
 import pandas as pd
@@ -68,7 +54,6 @@ from config.analysis import (
     START_DATE,
     END_DATE,
     ROLLING_WINDOW,
-    LOCATION
 )
 
 
@@ -162,8 +147,8 @@ def build_weather_features(weather: pd.DataFrame, window: int) -> pd.DataFrame:
     Apply build_weather_features_for_location to every location
     independently, then reassemble into one DataFrame.
 
-    This guarantees Ludhiana's rolling features are computed only from
-    Ludhiana's weather, and Amritsar's only from Amritsar's weather.
+    Rolling features for each location are computed only from that
+    location's own weather series — no cross-location influence.
     """
     parts = []
     for loc_name, grp in weather.groupby("location", sort=True):
@@ -228,22 +213,6 @@ if __name__ == "__main__":
     weather["date"] = pd.to_datetime(weather["date"])
     ndvi["date"]    = pd.to_datetime(ndvi["date"])
 
-    # Ensure the NDVI dataset carries a location column.
-    if "location" not in ndvi.columns:
-        print(
-            f"INFO: 'location' column absent from ndvi.csv — "
-            f"injecting '{LOCATION}' for all rows."
-        )
-        ndvi.insert(0, "location", LOCATION)
-
-    # Ensure the weather dataset carries a location column.
-    if "location" not in weather.columns:
-        print(
-            f"INFO: 'location' column absent from weather_daily.csv — "
-            f"injecting '{LOCATION}' for all rows."
-        )
-        weather.insert(0, "location", LOCATION)
-
     # Sort chronologically within each location
     weather = weather.sort_values(["location", "date"]).reset_index(drop=True)
     ndvi    = ndvi.sort_values(["location", "date"]).reset_index(drop=True)
@@ -286,8 +255,8 @@ if __name__ == "__main__":
     # 5. Temporal alignment — per location
     # ------------------------------------------------------------------ #
     # merge_asof is performed separately for each location so that
-    # an NDVI observation from Amritsar can ONLY be paired with
-    # Amritsar weather, never Ludhiana weather.
+    # an NDVI observation can only be paired with weather from the
+    # same location.
     #
     # The 'location' column exists in both NDVI and weather DataFrames.
     # We drop it from the weather side before the merge so pandas does
