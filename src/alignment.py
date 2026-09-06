@@ -222,6 +222,8 @@ aligned_data["ndvi_change"] = (
     - aligned_data["ndvi_lag_1"]
 )
 
+#Temporal Features
+aligned_data["day_of_year"] = aligned_data["date"].dt.dayofyear
 
 # Display NDVI temporal features
 print("\nNDVI temporal features:")
@@ -238,7 +240,6 @@ print(
 )
 
 
-# Final dataset
 
 # Display final aligned agricultural dataset
 print("\nFinal aligned agricultural dataset:")
