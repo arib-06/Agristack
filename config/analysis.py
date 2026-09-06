@@ -15,6 +15,15 @@ WEATHER_HISTORY_DAYS = 7
 # Keep in sync with WEATHER_HISTORY_DAYS.
 ROLLING_WINDOW = 7
 
-# Primary analysis location.
-# Used by ndvi.py and weather.py as the default target.
-LOCATION = "Ludhiana"
+# All target locations processed by the pipeline.
+# Each entry is a dict with keys: name, latitude, longitude.
+# Coordinates are pinned here so the pipeline is reproducible
+# without a live geocoding call at runtime.
+LOCATIONS = [
+    {"name": "Ludhiana", "latitude": 30.9010,  "longitude": 75.8573},
+    {"name": "Amritsar", "latitude": 31.6340,  "longitude": 74.8723},
+]
+
+# Convenience alias — the first entry is the primary location.
+# Kept for any code that still references LOCATION (singular).
+LOCATION = LOCATIONS[0]["name"]

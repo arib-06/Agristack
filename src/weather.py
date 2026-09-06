@@ -14,42 +14,43 @@ WEATHER_DIR.mkdir(parents=True, exist_ok=True)
 # Add repository root to Python path
 sys.path.insert(0, str(BASE_DIR))
 
-from config.location import get_coordinates
 from config.analysis import (
     START_DATE,
     END_DATE,
     WEATHER_HISTORY_DAYS,
-    LOCATION
+    LOCATIONS
 )
 
 # Open-Meteo historical weather archive API
 URL = "https://archive-api.open-meteo.com/v1/archive"
 
-if __name__ == "__main__":
 
-    city = LOCATION
+def fetch_weather_for_location(
+    city: str,
+    latitude: float,
+    longitude: float,
+    weather_start_date: str
+) -> pd.DataFrame:
+    """
+    Fetch daily weather from Open-Meteo for a single location.
 
-    # Convert city name into latitude and longitude
-    latitude, longitude = get_coordinates(city)
+    Fetches hourly data and aggregates to daily:
+      temperature   → mean (°C)
+      humidity      → mean (%)
+      precipitation → sum  (mm)
+      wind_speed    → mean (km/h)
 
-    print(f"Location : {city}")
+    The fetch window starts at weather_start_date (= START_DATE minus
+    WEATHER_HISTORY_DAYS buffer) so rolling features are fully
+    populated on the first day of the analysis window.
+
+    Returns a daily DataFrame with a leading 'location' column.
+    """
+    print(f"\n--- {city} ---")
     print(f"Latitude : {latitude}")
     print(f"Longitude: {longitude}")
 
-    # Extend the fetch window backwards by WEATHER_HISTORY_DAYS
-    # so that rolling features are fully populated on START_DATE.
-    # WEATHER_HISTORY_DAYS must be >= ROLLING_WINDOW (both = 7).
-    start_date = pd.to_datetime(START_DATE)
-    weather_start_date = (
-        start_date - pd.Timedelta(days=WEATHER_HISTORY_DAYS)
-    ).strftime("%Y-%m-%d")
-
-    print(f"Analysis start date      : {START_DATE}")
-    print(f"Weather fetch start date : {weather_start_date}")
-    print(f"Weather fetch end date   : {END_DATE}")
-
-    # Hourly variables fetched and aggregated to daily
-    weather_params = {
+    params = {
         "latitude":   latitude,
         "longitude":  longitude,
         "timezone":   "Asia/Kolkata",
@@ -63,34 +64,23 @@ if __name__ == "__main__":
         ])
     }
 
-    # Fetch from Open-Meteo
-    weather_response = requests.get(URL, params=weather_params)
-    weather_response.raise_for_status()
-    weather_data = weather_response.json()
+    response = requests.get(URL, params=params)
+    response.raise_for_status()
+    data = response.json()
 
-    # Save raw API response for reproducibility
-    with open(WEATHER_DIR / "weather_raw.json", "w") as f:
-        json.dump(weather_data, f, indent=4)
-
-    # Build hourly DataFrame
-    hourly = weather_data["hourly"]
-    weather_df = pd.DataFrame({
+    hourly = data["hourly"]
+    hourly_df = pd.DataFrame({
         "time":          hourly["time"],
         "temperature":   hourly["temperature_2m"],
         "humidity":      hourly["relative_humidity_2m"],
         "precipitation": hourly["precipitation"],
         "wind_speed":    hourly["wind_speed_10m"]
     })
+    hourly_df["time"] = pd.to_datetime(hourly_df["time"])
+    hourly_df["date"] = hourly_df["time"].dt.date
 
-    weather_df["time"] = pd.to_datetime(weather_df["time"])
-    weather_df["date"] = weather_df["time"].dt.date
-
-    # Aggregate hourly → daily.
-    # temperature and humidity: daily mean (no min/max from API).
-    # precipitation: sum (total daily rainfall in mm).
-    # wind_speed: mean (representative daily wind).
-    daily_weather = (
-        weather_df
+    daily = (
+        hourly_df
         .groupby("date")
         .agg({
             "temperature":   "mean",
@@ -100,43 +90,102 @@ if __name__ == "__main__":
         })
         .reset_index()
     )
-
-    daily_weather["date"] = pd.to_datetime(daily_weather["date"])
-
-    # Sort chronologically
-    daily_weather = daily_weather.sort_values("date").reset_index(drop=True)
+    daily["date"]     = pd.to_datetime(daily["date"])
+    daily["location"] = city
+    daily = daily[["location", "date", "temperature", "humidity",
+                   "precipitation", "wind_speed"]]
+    daily = daily.sort_values("date").reset_index(drop=True)
 
     # --- Validation ---
-    missing = daily_weather.isnull().sum()
+    missing = daily.isnull().sum()
     if missing.any():
-        print(f"WARNING: missing values in daily weather:\n{missing[missing > 0]}")
-
-    dup_dates = daily_weather[daily_weather.duplicated(subset=["date"], keep=False)]
-    if not dup_dates.empty:
-        print(f"WARNING: duplicate dates in daily weather:\n{dup_dates}")
+        print(f"  WARNING: missing values:\n  {missing[missing > 0].to_dict()}")
 
     expected_days = (
         pd.to_datetime(END_DATE) - pd.to_datetime(weather_start_date)
     ).days + 1
-    actual_days = len(daily_weather)
-    if actual_days != expected_days:
+    if len(daily) != expected_days:
         print(
-            f"WARNING: expected {expected_days} daily rows, "
-            f"got {actual_days}"
+            f"  WARNING: expected {expected_days} daily rows, got {len(daily)}"
         )
 
-    # Print summary
-    print("\nFirst 10 daily records:")
-    print(daily_weather.head(10))
-    print(f"\nDaily dataset shape: {daily_weather.shape}")
-    print("\nData types:")
-    print(daily_weather.dtypes)
-    print("\nMissing values:")
-    print(daily_weather.isnull().sum())
+    print(f"  Rows         : {len(daily)}")
+    print(f"  Date range   : {daily['date'].min().date()} → {daily['date'].max().date()}")
 
-    # Save
-    weather_df.to_csv(WEATHER_DIR / "weather.csv", index=False)
-    daily_weather.to_csv(WEATHER_DIR / "weather_daily.csv", index=False)
+    return daily, data   # return raw JSON too for per-location save
 
-    print(f"\nSaved hourly weather to : {WEATHER_DIR / 'weather.csv'}")
-    print(f"Saved daily weather to  : {WEATHER_DIR / 'weather_daily.csv'}")
+
+if __name__ == "__main__":
+
+    start_date = pd.to_datetime(START_DATE)
+    weather_start_date = (
+        start_date - pd.Timedelta(days=WEATHER_HISTORY_DAYS)
+    ).strftime("%Y-%m-%d")
+
+    print(f"Analysis start date      : {START_DATE}")
+    print(f"Weather fetch start date : {weather_start_date}")
+    print(f"Weather fetch end date   : {END_DATE}")
+
+    all_daily  = []
+    all_hourly = []
+
+    for loc in LOCATIONS:
+        daily_df, raw_json = fetch_weather_for_location(
+            city=loc["name"],
+            latitude=loc["latitude"],
+            longitude=loc["longitude"],
+            weather_start_date=weather_start_date
+        )
+        all_daily.append(daily_df)
+
+        # Save per-location raw JSON for reproducibility
+        raw_path = WEATHER_DIR / f"weather_raw_{loc['name'].lower()}.json"
+        with open(raw_path, "w") as f:
+            json.dump(raw_json, f, indent=4)
+        print(f"  Raw JSON saved to: {raw_path}")
+
+        # Build per-location hourly for the combined hourly file
+        hourly = raw_json["hourly"]
+        h = pd.DataFrame({
+            "time":          hourly["time"],
+            "temperature":   hourly["temperature_2m"],
+            "humidity":      hourly["relative_humidity_2m"],
+            "precipitation": hourly["precipitation"],
+            "wind_speed":    hourly["wind_speed_10m"]
+        })
+        h["location"] = loc["name"]
+        h["time"]     = pd.to_datetime(h["time"])
+        all_hourly.append(h[["location", "time", "temperature",
+                              "humidity", "precipitation", "wind_speed"]])
+
+    # Combine
+    daily_all  = pd.concat(all_daily,  ignore_index=True)
+    hourly_all = pd.concat(all_hourly, ignore_index=True)
+
+    daily_all  = daily_all.sort_values(
+        ["location", "date"]
+    ).reset_index(drop=True)
+
+    hourly_all = hourly_all.sort_values(
+        ["location", "time"]
+    ).reset_index(drop=True)
+
+    # Save — keep weather_raw.json as Ludhiana for backward compatibility
+    ludhiana_json_path = WEATHER_DIR / "weather_raw_ludhiana.json"
+    if ludhiana_json_path.exists():
+        import shutil
+        shutil.copy(ludhiana_json_path, WEATHER_DIR / "weather_raw.json")
+
+    hourly_all.to_csv(WEATHER_DIR / "weather.csv",       index=False)
+    daily_all.to_csv( WEATHER_DIR / "weather_daily.csv", index=False)
+
+    print(f"\n=== Combined weather output ===")
+    print(f"Daily rows  : {len(daily_all)}")
+    print(f"Locations   : {sorted(daily_all['location'].unique())}")
+    print(f"\nFirst 5 rows per location:")
+    for loc_name, grp in daily_all.groupby("location"):
+        print(f"\n  {loc_name}:")
+        print(grp.head(5).to_string(index=False))
+    print(f"\nMissing values: {daily_all.isnull().sum().to_dict()}")
+    print(f"\nSaved hourly to : {WEATHER_DIR / 'weather.csv'}")
+    print(f"Saved daily to  : {WEATHER_DIR / 'weather_daily.csv'}")
