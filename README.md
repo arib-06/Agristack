@@ -45,6 +45,37 @@ time series with no cross-location data leakage.
 
 **Next: Day 6 — Database design and data management.**
 
+### SoilGrids (`src/soil.py`)
+
+SoilGrids is fetched through the official WCS (`GetCapabilities` →
+`DescribeCoverage` → `GetCoverage`) because the SoilGrids REST API is
+currently paused. `config/soil.py` selects the eight requested properties,
+all six standard depth intervals, and the median `Q0.5` prediction layer. The
+WCS window is a dynamic 1 km square around each configured location,
+transformed to native SoilGrids Homolosine `EPSG:152160`; no Ludhiana-specific
+bounds are embedded in the code.
+
+Raw integer raster values are retained in `raw_value` and converted with the
+official property-specific factors; nodata becomes null. Output is
+`data/raw/soil/soilgrids.csv`, with one static record per
+location/property/depth/prediction layer. PostgreSQL staging/final DDL and an
+idempotent upsert are in `sql/soilgrids.sql`.
+
+```bash
+pip install -r requirements.txt
+python src/soil.py
+```
+
+Add or replace locations only in `config/analysis.py`; SoilGrids iterates
+`LOCATIONS` and also accepts location mappings directly for future API use.
+The live WCS service, network availability, and raster-library installation
+are external prerequisites; unit tests do not call the live service.
+
+The implementation probe returned a valid 4×4, 250 m Ludhiana GeoTIFF, but
+the current service response contained all-zero pixels and no GeoTIFF nodata
+tag. The pipeline preserves those zeros as numeric values; production runs
+should review returned values and service status before relying on them.
+
 ---
 
 ## Pipeline
@@ -239,6 +270,9 @@ python src/ndvi.py
 
 # Fetch historical weather from Open-Meteo
 python src/weather.py
+
+# Fetch SoilGrids static soil properties through WCS
+python src/soil.py
 
 # Build feature dataset
 python src/alignment.py
