@@ -3,3 +3,4 @@ requests
 numpy
 pyproj
 rasterio
+pytest

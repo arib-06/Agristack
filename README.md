@@ -47,13 +47,12 @@ time series with no cross-location data leakage.
 
 ### SoilGrids (`src/soil.py`)
 
-SoilGrids is fetched through the official WCS (`GetCapabilities` →
-`DescribeCoverage` → `GetCoverage`) because the SoilGrids REST API is
-currently paused. `config/soil.py` selects the eight requested properties,
-all six standard depth intervals, and the median `Q0.5` prediction layer. The
-WCS window is a dynamic 1 km square around each configured location,
-transformed to native SoilGrids Homolosine `EPSG:152160`; no Ludhiana-specific
-bounds are embedded in the code.
+SoilGrids is read from the official ISRIC WebDAV/VRT source because the
+current WCS response returned invalid-looking uniform-zero rasters. The VRT
+path is constructed dynamically for each of the eight requested properties,
+all six standard depth intervals, and the configurable median `Q0.5`
+prediction layer. Rasterio/GDAL reads a small spatial window from the remote
+VRT; no global map is downloaded.
 
 Raw integer raster values are retained in `raw_value` and converted with the
 official property-specific factors; nodata becomes null. Output is
@@ -68,13 +67,19 @@ python src/soil.py
 
 Add or replace locations only in `config/analysis.py`; SoilGrids iterates
 `LOCATIONS` and also accepts location mappings directly for future API use.
-The live WCS service, network availability, and raster-library installation
-are external prerequisites; unit tests do not call the live service.
-
-The implementation probe returned a valid 4×4, 250 m Ludhiana GeoTIFF, but
-the current service response contained all-zero pixels and no GeoTIFF nodata
-tag. The pipeline preserves those zeros as numeric values; production runs
-should review returned values and service status before relying on them.
+The exact requested 250 m cell is preferred. If it is nodata, the pipeline
+searches only within `SOIL_SEARCH_RADIUS_METRES` (currently 2,500 m) and may
+select the nearest valid cell. This is recorded in `sample_method`,
+`distance_to_source_m`, `source_pixel_row`, and `source_pixel_col`;
+no-valid-cell results remain null with `data_status=nodata`, and remote
+failures are represented as `data_status=source_error` without fabricated
+values. This bounded point-window design can later be extended
+to aggregate valid pixels intersecting a farm polygon, but SoilGrids should
+not be treated as farm-scale ground truth. WGS84 coordinates are transformed
+using the VRT CRS, raw values are preserved, official factors are applied,
+masked/nodata pixels remain null, retries use bounded backoff, and the CSV is
+written atomically only after complete validation. Valid zero pixels remain
+valid.
 
 ---
 
@@ -271,7 +276,7 @@ python src/ndvi.py
 # Fetch historical weather from Open-Meteo
 python src/weather.py
 
-# Fetch SoilGrids static soil properties through WCS
+# Fetch SoilGrids static soil properties through the official WebDAV/VRT source
 python src/soil.py
 
 # Build feature dataset
