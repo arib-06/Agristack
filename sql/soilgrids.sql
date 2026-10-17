@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS soilgrids (
     PRIMARY KEY (location, property, depth, prediction_layer)
 );
 
+-- Step 1: Load CSV into staging (run manually after python src/soil.py)
+-- COPY soilgrids_staging FROM '/path/to/soilgrids.csv' WITH (FORMAT csv, HEADER true);
+
+-- Step 2: Upsert staging data into production table (idempotent)
 INSERT INTO soilgrids AS target (
     location, latitude, longitude, property, depth, prediction_layer, raw_value, value, unit, source,
     retrieved_at, sample_method, distance_to_source_m, data_status,
