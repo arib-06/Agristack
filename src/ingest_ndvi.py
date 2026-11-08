@@ -1,15 +1,23 @@
 
 from pathlib import Path
 import pandas as pd
+import os
+import psycopg
+from dotenv import load_dotenv
 
-# Locate the project root and NDVI CSV
+
+# 1. Load environment variables
+load_dotenv()
+
+
+# 2. Locate and read NDVI CSV
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CSV_PATH = PROJECT_ROOT / "data" / "raw" / "ndvi" / "ndvi.csv"
 
-# Read the CSV
 df = pd.read_csv(CSV_PATH)
 
-# Define the columns we expect
+
+# 3. Validate CSV columns
 required_columns = [
     "location",
     "date",
@@ -19,23 +27,15 @@ required_columns = [
     "image_id",
 ]
 
-# Validate the input structure
 missing_columns = set(required_columns) - set(df.columns)
 
 if missing_columns:
     raise ValueError(f"Missing CSV columns: {missing_columns}")
 
 print(f"CSV loaded successfully: {len(df)} records")
-print(df[required_columns].head())
 
 
-
-import os
-import psycopg
-from dotenv import load_dotenv
-
-load_dotenv()
-
+# 4. Establish PostgreSQL connection
 def get_connection():
     return psycopg.connect(
         host=os.getenv("DB_HOST"),
@@ -45,48 +45,49 @@ def get_connection():
         port=os.getenv("DB_PORT")
     )
 
+
+# 5. Retrieve location ID
+def get_location_id(conn, location_name):
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id
+            FROM locations
+            WHERE name = %s;
+            """,
+            (location_name,)
+        )
+
+        result = cur.fetchone()
+
+    if result is None:
+        raise ValueError(
+            f"Location '{location_name}' not found in database"
+        )
+
+    return result[0]
+
+
+# 6. Execute record preparation
 if __name__ == "__main__":
+
     with get_connection() as conn:
+
         print("PostgreSQL connection successful!")
 
-def get_location_id(conn, location_name):
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id
-            FROM locations
-            WHERE name = %s;
-            """,
-            (location_name,)
-        )
+        for index, row in df.iterrows():
 
-        result = cur.fetchone()
+            location_id = get_location_id(conn, row["location"])
 
-    if result is None:
-        raise ValueError(
-            f"Location '{location_name}' not found in database"
-        )
+            record = (
+                location_id,
+                row["date"],
+                row["ndvi"],
+                row["cloud_percentage"],
+                row["SCL"],
+                row["image_id"]
+            )
 
-    return result[0]
-    
-def get_location_id(conn, location_name):
-
-    with conn.cursor() as cur:
-
-        cur.execute(
-            """
-            SELECT id
-            FROM locations
-            WHERE name = %s;
-            """,
-            (location_name,)
-        )
-
-        result = cur.fetchone()
-
-    if result is None:
-        raise ValueError(
-            f"Location '{location_name}' not found in database"
-        )
-
-    return result[0]
+            print(f"Record {index + 1}:")
+            print(record)
+            print("----------------")
